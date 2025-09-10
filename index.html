@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>A Central Question — The Impact of Shape and Outliers</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --text: #111111;
+      --muted: #444444;
+      --bar: #3b82f6; /* blue */
+      --bar-stroke: #111111;
+      --mean: #e11d48; /* red */
+      --median: #ffd400; /* bright yellow */
+      --movable: #f59e0b; /* orange-yellow */
+      --focus: #7c3aed; /* purple */
+    }
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      line-height: 1.4;
+      margin: 0;
+      padding: 0;
+    }
+    header, main {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 1rem;
+    }
+    h1 { font-size: 1.5rem; margin: 0 0 0.25rem 0; }
+    .sub { color: var(--muted); margin: 0.25rem 0 1rem 0; }
+    .controls { display: grid; grid-template-columns: 1fr; gap: 0.75rem; margin-bottom: 0.5rem; }
+    .control { display: grid; grid-template-columns: 180px 1fr; gap: 0.75rem; align-items: center; }
+    select, input[type="range"] { width: 100%; padding: 0.25rem 0.5rem; font-size: 1rem; }
+    input[type="range"]:focus, select:focus { outline: 3px solid var(--focus); outline-offset: 2px; }
+    .vis { border: 1px solid #ddd; border-radius: 8px; padding: 0.5rem; background: #fff; }
+    .region-title { font-weight: 600; margin: 0 0 0.25rem 0; }
+    .desc { margin-top: 0.5rem; padding: 0.5rem; background: #f8fafc; border-radius: 6px; border: 1px solid #e5e7eb; }
+    .data { margin-top: 0.5rem; padding: 0.5rem; background: #fdfdf6; border-radius: 6px; border: 1px solid #efecca;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size: 0.95rem; overflow-x: auto; }
+    .sr-only { position: absolute !important; height: 1px; width: 1px; overflow: hidden; clip: rect(1px, 1px, 1px, 1px);
+               white-space: nowrap; border: 0; padding: 0; margin: -1px; }
+
+    /* Smooth motion for bars/lines/dot */
+    @media (prefers-reduced-motion: no-preference) {
+      .bar { transition: height 120ms linear, y 120ms linear; }
+      .stat-line { transition: x1 120ms linear, x2 120ms linear; }
+      .dot { transition: cx 120ms linear; }
+      .mean-label { transition: x 120ms linear; }
+    }
+
+    /* Floating label styling: white stroke halo for legibility */
+    .mean-label {
+      font-size: 12px;
+      font-weight: 600;
+      fill: var(--mean);
+      stroke: #ffffff;
+      stroke-width: 3px;         /* halo width */
+      paint-order: stroke fill;  /* draw halo under fill */
+    }
+  </style>
+</head>
+<body>
+  <header role="region" aria-labelledby="app-title">
+    <h1 id="app-title">A Central Question: The Impact of Shape and Outliers</h1>
+    <p class="sub">Experience how shape and one extreme value can change the <strong>mean</strong>. The job of the mean is to convey what is typical. At what point, does the mean become misleading?</p>
+  </header>
+
+  <main>
+    <section class="controls vis" role="region" aria-labelledby="controls-title">
+      <h2 id="controls-title" class="region-title">Controls</h2>
+      <div class="control">
+        <label for="shape">Shape</label>
+        <select id="shape" aria-label="Choose histogram shape">
+          <option value="normal">Normal</option>
+          <option value="posSkew">Positively Skewed</option>
+          <option value="negSkew">Negatively Skewed</option>
+          <option value="bimodal">Bimodal</option>
+          <option value="uniform">Uniform</option>
+        </select>
+      </div>
+      <div class="control">
+        <label for="slider">Moveable value</label>
+        <input id="slider" type="range" min="0" max="30" step="0.1"
+               aria-label="Moveable value slider" aria-valuemin="0" aria-valuemax="30" aria-valuenow="0" aria-valuetext="" />
+      </div>
+      <p id="keyboard-help" class="sub" aria-live="polite">Keyboard: Left/Right jump ±1 to adjacent bin midpoint; Home → 0; End → 30.</p>
+    </section>
+
+    <section class="vis" role="region" aria-labelledby="hist-title">
+      <h2 id="hist-title" class="region-title">Histogram</h2>
+      <svg id="chart" viewBox="0 0 800 360" role="img" aria-labelledby="chart-title chart-desc">
+        <title id="chart-title">Histogram of 20 values with mean and median</title>
+        <desc id="chart-desc">Bars have width 1 from 0 to 30 on the x axis. Y axis shows frequency ticks at 1 up to 6. Red solid line is mean. Yellow dot marks the moveable value on the x axis.</desc>
+        <!-- axes and bars injected by JS -->
+      </svg>
+      <div class="sr-only" aria-live="polite" id="live"></div>
+    </section>
+
+    <section class="desc vis" role="region" aria-labelledby="desc-title">
+      <h2 id="desc-title" class="region-title">Description</h2>
+      <p id="description"></p>
+    </section>
+
+    <section class="data vis" role="region" aria-labelledby="data-title">
+      <h2 id="data-title" class="region-title">Data</h2>
+      <p id="data-values">Data: </p>
+    </section>
+  </main>
+
+  <script>
+  // ======= Utilities =======
+  const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+  const round1 = x => Math.round(x * 10) / 10;
+  const format1 = x => round1(x).toFixed(1);
+
+  function quantileLinear(sorted, p) {
+    const n = sorted.length;
+    if (n === 0) return NaN;
+    const idx = (n - 1) * p;
+    const i0 = Math.floor(idx);
+    const i1 = Math.ceil(idx);
+    if (i0 === i1) return sorted[i0];
+    const t = idx - i0;
+    return sorted[i0] * (1 - t) + sorted[i1] * t;
+  }
+
+  function computeStats(values) {
+    const n = values.length;
+    const sorted = [...values].sort((a,b) => a - b);
+    const mean = values.reduce((s,x)=>s+x,0) / n;
+    const median = (n % 2 === 1) ? sorted[(n-1)/2] : (sorted[n/2 - 1] + sorted[n/2]) / 2;
+    const q1 = quantileLinear(sorted, 0.25);
+    const q3 = quantileLinear(sorted, 0.75);
+    const iqr = q3 - q1;
+    return { mean, median, q1, q3, iqr, sortedAsc: sorted, sortedDesc: [...sorted].reverse() };
+  }
+
+  function tukeyIsOutlier(x, q1, q3, factor=1.5) {
+    const iqr = q3 - q1;
+    const lo = q1 - factor * iqr;
+    const hi = q3 + factor * iqr;
+    return x < lo || x > hi;
+  }
+
+  // ======= Data generation (20 values, mostly within 5–12) =======
+  function randFromBin(k){ return k + Math.random(); }
+  function truncatedNormal(mu, sigma, lo, hi){
+    for (let tries=0; tries<10000; tries++){
+      let u = Math.random() || 1e-9;
+      let v = Math.random() || 1e-9;
+      const z = Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v);
+      const x = mu + sigma*z;
+      if (x >= lo && x <= hi) return x;
+    }
+    return clamp(mu, lo, hi);
+  }
+  function generateNormal(){ return Array.from({length:20}, ()=> truncatedNormal(8.5, 1.5, 5, 12)); }
+  function generatePosSkewStrong(){ const pattern = [6,5,4,3,1,1,0,0]; const vals=[]; for(let i=0;i<pattern.length;i++){ for(let c=0;c<pattern[i];c++) vals.push(randFromBin(5+i)); } return vals; }
+  function generateNegSkewStrong(){ const pattern = [0,0,1,1,3,4,5,6]; const vals=[]; for(let i=0;i<pattern.length;i++){ for(let c=0;c<pattern[i];c++) vals.push(randFromBin(5+i)); } return vals; }
+  function generateBimodal(){ const counts = {6:6, 7:4, 10:5, 11:4, 8:1}; const vals=[]; Object.entries(counts).forEach(([k,c])=>{ for(let i=0;i<c;i++) vals.push(randFromBin(parseInt(k))); }); return vals; }
+  function generateUniform(){ const start = 5 + Math.floor(Math.random()*3); const vals=[]; for(let b=start; b<start+5; b++){ for(let c=0;c<4;c++) vals.push(randFromBin(b)); } return vals; }
+  function generateValues(shape){
+    switch(shape){
+      case 'normal': return generateNormal();
+      case 'posSkew': return generatePosSkewStrong();
+      case 'negSkew': return generateNegSkewStrong();
+      case 'bimodal': return generateBimodal();
+      case 'uniform': return generateUniform();
+      default: return generateNormal();
+    }
+  }
+
+  // ======= Binning & rendering =======
+  const X_MIN = 0, X_MAX = 30, BIN_W = 1;
+  const Y_MAX_VISUAL = 6;
+  const CHART_W = 760, CHART_H = 300;
+  const M = { left: 50, right: 10, top: 10, bottom: 30 };
+
+  const xScale = x => M.left + (x - X_MIN) * ((CHART_W - M.left - M.right) / (X_MAX - X_MIN));
+  const yScale = y => CHART_H - M.bottom - (y * ((CHART_H - M.top - M.bottom) / Y_MAX_VISUAL));
+
+  function binIndexFor(x){ if (x === X_MAX) return X_MAX - 1; return Math.floor(clamp(x, X_MIN, X_MAX - 1e-9)); }
+  function binMidpoint(k){ return k + 0.5; }
+  function binValues(values){ const bins = Array.from({length: X_MAX}, ()=>0); for(const v of values){ bins[binIndexFor(v)]++; } return bins; }
+
+  function ensureSVG(){
+    const svg = document.getElementById('chart');
+    if (svg.dataset.built) return svg;
+    svg.dataset.built = '1';
+
+    // Axes
+    const gAxes = document.createElementNS('http://www.w3.org/2000/svg','g'); gAxes.setAttribute('id','axes');
+    const xAxis = document.createElementNS('http://www.w3.org/2000/svg','line');
+    xAxis.setAttribute('x1', M.left); xAxis.setAttribute('x2', CHART_W - M.right);
+    xAxis.setAttribute('y1', yScale(0)); xAxis.setAttribute('y2', yScale(0)); xAxis.setAttribute('stroke', '#000');
+    gAxes.appendChild(xAxis);
+    const yAxis = document.createElementNS('http://www.w3.org/2000/svg','line');
+    yAxis.setAttribute('x1', M.left); yAxis.setAttribute('x2', M.left);
+    yAxis.setAttribute('y1', yScale(0)); yAxis.setAttribute('y2', yScale(Y_MAX_VISUAL)); yAxis.setAttribute('stroke', '#000');
+    gAxes.appendChild(yAxis);
+
+    // X ticks
+    const gXTicks = document.createElementNS('http://www.w3.org/2000/svg','g');
+    for (let k=0; k<=X_MAX; k+=1){
+      const x = xScale(k);
+      const tick = document.createElementNS('http://www.w3.org/2000/svg','line');
+      tick.setAttribute('x1', x); tick.setAttribute('x2', x);
+      tick.setAttribute('y1', yScale(0)); tick.setAttribute('y2', yScale(0)+ (k%2===0? 8:4));
+      tick.setAttribute('stroke', '#000'); gXTicks.appendChild(tick);
+      if (k%2===0){
+        const label = document.createElementNS('http://www.w3.org/2000/svg','text');
+        label.setAttribute('x', x); label.setAttribute('y', yScale(0)+ 20);
+        label.setAttribute('text-anchor','middle'); label.setAttribute('font-size','10');
+        label.textContent = String(k); gXTicks.appendChild(label);
+      }
+    }
+    gAxes.appendChild(gXTicks);
+
+    // Y ticks
+    const gYTicks = document.createElementNS('http://www.w3.org/2000/svg','g');
+    for (let f=0; f<=Y_MAX_VISUAL; f+=1){
+      const y = yScale(f);
+      const tick = document.createElementNS('http://www.w3.org/2000/svg','line');
+      tick.setAttribute('x1', M.left - 4); tick.setAttribute('x2', M.left);
+      tick.setAttribute('y1', y); tick.setAttribute('y2', y); tick.setAttribute('stroke', '#000');
+      gYTicks.appendChild(tick);
+      const label = document.createElementNS('http://www.w3.org/2000/svg','text');
+      label.setAttribute('x', M.left - 8); label.setAttribute('y', y + 3);
+      label.setAttribute('text-anchor','end'); label.setAttribute('font-size','10');
+      label.textContent = String(f); gYTicks.appendChild(label);
+    }
+    gAxes.appendChild(gYTicks);
+
+    // Groups
+    const gBars  = document.createElementNS('http://www.w3.org/2000/svg','g'); gBars.setAttribute('id','bars');
+    const gStats = document.createElementNS('http://www.w3.org/2000/svg','g'); gStats.setAttribute('id','stats');
+    const gDot   = document.createElementNS('http://www.w3.org/2000/svg','g'); gDot.setAttribute('id','marker');
+
+    svg.appendChild(gAxes);
+    svg.appendChild(gBars);
+    svg.appendChild(gStats);
+    svg.appendChild(gDot);
+    return svg;
+  }
+
+  function renderBars(bins){
+    const svg = document.getElementById('chart');
+    const gBars = svg.querySelector('#bars');
+    gBars.innerHTML = '';
+    const barW = (CHART_W - M.left - M.right) / (X_MAX - X_MIN);
+    for (let k=0; k<bins.length; k++){
+      const count = Math.min(bins[k], Y_MAX_VISUAL);
+      const x = xScale(k);
+      const h = (CHART_H - M.top - M.bottom) * (count / Y_MAX_VISUAL);
+      const y = yScale(count);
+      const r = document.createElementNS('http://www.w3.org/2000/svg','rect');
+      r.setAttribute('class','bar');
+      r.setAttribute('x', x);
+      r.setAttribute('y', y);
+      r.setAttribute('width', Math.ceil(barW)+0.5);
+      r.setAttribute('height', h);
+      r.setAttribute('fill', 'var(--bar)');
+      r.setAttribute('stroke', 'var(--bar-stroke)');
+      r.setAttribute('stroke-width', '0.5');
+      gBars.appendChild(r);
+    }
+  }
+
+  function renderStats(mean, median){
+    const svg = document.getElementById('chart');
+    const gStats = svg.querySelector('#stats');
+    gStats.innerHTML = '';
+
+    // Mean line (solid)
+    const line = document.createElementNS('http://www.w3.org/2000/svg','line');
+    line.setAttribute('class', 'stat-line');
+    line.setAttribute('x1', xScale(mean));
+    line.setAttribute('x2', xScale(mean));
+    line.setAttribute('y1', yScale(0));
+    line.setAttribute('y2', yScale(Y_MAX_VISUAL));
+    line.setAttribute('stroke', 'var(--mean)');
+    line.setAttribute('stroke-width', '2.5');
+    line.setAttribute('pointer-events','none');
+    gStats.appendChild(line);
+
+    // Floating mean label: centered over the bar, inside chart area
+    const labelY = yScale(Y_MAX_VISUAL) + 14; // 14px below top so it stays visible
+    const t = document.createElementNS('http://www.w3.org/2000/svg','text');
+    t.setAttribute('class', 'mean-label');
+    t.setAttribute('x', xScale(mean));
+    t.setAttribute('y', labelY);
+    t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('pointer-events', 'none');
+    t.textContent = `Mean: ${format1(mean)}`;
+    gStats.appendChild(t);
+  }
+
+  function renderMarker(x){
+    const svg = document.getElementById('chart');
+    const gDot = svg.querySelector('#marker');
+    gDot.innerHTML = '';
+    const c = document.createElementNS('http://www.w3.org/2000/svg','circle');
+    c.setAttribute('class','dot');
+    c.setAttribute('cx', xScale(x));
+    c.setAttribute('cy', yScale(0));
+    c.setAttribute('r', 5);
+    c.setAttribute('fill', 'var(--movable)');
+    c.setAttribute('stroke', '#000');
+    c.setAttribute('stroke-width', '0.75');
+    c.setAttribute('aria-hidden','true');
+    gDot.appendChild(c);
+  }
+
+  // ======= App State =======
+  const state = {
+    shape: 'normal',
+    values: [],
+    movableIndex: 0,
+    movableValue: 0,
+    bins: [],
+    mean: 0,
+    median: 0,
+    q1: 0,
+    q3: 0,
+    iqr: 0,
+    isOutlier: false,
+    lastAnnouncedBin: null,
+  };
+
+  function pickMovableIndex(values){
+    const counts = binValues(values);
+    const maxCount = Math.max(...counts);
+    const candidateIndices = [];
+    values.forEach((v, i) => { if (counts[binIndexFor(v)] === maxCount) candidateIndices.push(i); });
+    return candidateIndices[Math.floor(Math.random()*candidateIndices.length)] || 0;
+  }
+
+  function reset(shape){
+    state.shape = shape;
+    state.values = generateValues(shape);
+    state.movableIndex = pickMovableIndex(state.values);
+    const k = binIndexFor(state.values[state.movableIndex]);
+    state.movableValue = binMidpoint(k);
+    state.values[state.movableIndex] = state.movableValue;
+
+    const sliderEl = document.getElementById('slider');
+    if (sliderEl) sliderEl.value = String(round1(state.movableValue));
+
+    recompute();
+    updateAll(true);
+
+    document.getElementById('shape').focus();
+    announce(`Shape set to ${shapeLabel(shape)}. Histogram updated.`);
+  }
+
+  function recompute(){
+    const { mean, median, q1, q3, iqr, sortedAsc, sortedDesc } = computeStats(state.values);
+    state.mean = mean; state.median = median; state.q1 = q1; state.q3 = q3; state.iqr = iqr;
+    state.isOutlier = tukeyIsOutlier(state.movableValue, q1, q3, 1.5);
+    state.bins = binValues(state.values);
+    state.sortedDesc = sortedDesc;
+  }
+
+  function shapeLabel(key){
+    return ({normal:'Normal', posSkew:'Positively Skewed', negSkew:'Negatively Skewed', bimodal:'Bimodal', uniform:'Uniform'})[key] || key;
+  }
+
+  function updateHistogram(){
+    ensureSVG();
+    renderBars(state.bins);
+    renderStats(state.mean, state.median);
+    renderMarker(state.movableValue);
+  }
+
+  function updateDescription(){
+    const p = document.getElementById('description');
+    const mean = format1(state.mean);
+    const median = format1(state.median);
+    const shape = shapeLabel(state.shape).toLowerCase();
+    const mv = format1(state.movableValue);
+    const template = `The mean (${mean}), and median (${median}) are displayed for a ${shape}-shaped histogram consisting of twenty values. ${state.isOutlier ? `There is also an outlier at ${mv}. `: ''}The moveable value is set to ${mv}.`;
+    const narrative = ` Notice how the mean moves more than the median as the value becomes an outlier.`;
+    p.textContent = template + narrative;
+
+    const slider = document.getElementById('slider');
+    slider.setAttribute('aria-valuenow', String(round1(state.movableValue)));
+    slider.setAttribute('aria-valuetext', `Value ${format1(state.movableValue)}; mean ${format1(state.mean)}; median ${format1(state.median)}; ${state.isOutlier? 'outlier':'not an outlier'}`);
+
+    const dataP = document.getElementById('data-values');
+    dataP.textContent = `Data: ${state.sortedDesc.map(v=>format1(v)).join(', ')}`;
+  }
+
+  function updateAll(refreshBars){
+    if (refreshBars) updateHistogram();
+    updateDescription();
+  }
+
+  function announce(text){
+    const live = document.getElementById('live');
+    live.textContent = text;
+  }
+
+  // ======= Interactions =======
+  function onSliderInput(e){
+    const v = parseFloat(e.target.value);
+    const prevBin = binIndexFor(state.movableValue);
+    state.movableValue = clamp(v, X_MIN, X_MAX);
+    state.values[state.movableIndex] = state.movableValue;
+    recompute();
+    updateAll(true);
+    const newBin = binIndexFor(state.movableValue);
+    if (newBin !== state.lastAnnouncedBin){
+      state.lastAnnouncedBin = newBin;
+      announce(`Entered bin ${newBin} to ${newBin+1}. Middle ${format1(binMidpoint(newBin))}. Mean ${format1(state.mean)}. Median ${format1(state.median)}. ${state.isOutlier? 'Outlier.':'Not an outlier.'}`);
+    }
+  }
+  function onSliderChange(e){ /* no-op */ }
+
+  function onSliderKeydown(e){
+    const code = e.key;
+    const kNow = binIndexFor(state.movableValue);
+    if (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Home' || code === 'End'){ e.preventDefault(); }
+    if (code === 'Home'){ setMovableTo(X_MIN); return; }
+    if (code === 'End'){ setMovableTo(X_MAX); return; }
+    if (code === 'ArrowLeft'){ const k = clamp(kNow - 1, 0, X_MAX-1); setMovableTo(binMidpoint(k)); return; }
+    if (code === 'ArrowRight'){ const k = clamp(kNow + 1, 0, X_MAX-1); setMovableTo(binMidpoint(k)); return; }
+  }
+
+  function setMovableTo(x){
+    state.movableValue = clamp(x, X_MIN, X_MAX);
+    state.values[state.movableIndex] = state.movableValue;
+    const slider = document.getElementById('slider');
+    slider.value = String(round1(state.movableValue));
+    recompute();
+    updateAll(true);
+    const b = binIndexFor(state.movableValue);
+    announce(`Value ${format1(state.movableValue)}; in bin ${b}–${b+1}. Middle ${format1(binMidpoint(b))}. Mean ${format1(state.mean)}. Median ${format1(state.median)}. ${state.isOutlier? 'Outlier.':'Not an outlier.'}`);
+  }
+
+  // ======= Init =======
+  function init(){
+    ensureSVG();
+    const shapeSel = document.getElementById('shape');
+    shapeSel.addEventListener('change', () => reset(shapeSel.value));
+
+    const slider = document.getElementById('slider');
+    slider.addEventListener('input', onSliderInput);
+    slider.addEventListener('change', onSliderChange);
+    slider.addEventListener('keydown', onSliderKeydown);
+
+    reset('normal'); // default
+    slider.min = String(X_MIN);
+    slider.max = String(X_MAX);
+    slider.step = '0.1';
+    slider.value = String(round1(state.movableValue));
+  }
+
+  window.addEventListener('DOMContentLoaded', init);
+  </script>
+</body>
+</html>
